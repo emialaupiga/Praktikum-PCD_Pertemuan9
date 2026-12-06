@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8" />
+    <title>Segmentasi Citra</title>
+    <style>
+        body { font-family: Arial, sans-serif; margin: 20px; }
+        .channel-container { display: flex; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
+        .channel-block { text-align: center; }
+        canvas { border: 1px solid #000; margin-top: 5px; }
+        #resolution { margin-top: 10px; }
+        button { margin-top: 5px; margin-right: 5px; }
+        input[type=number] { width: 80px; }
+    </style>
+</head>
+<body>
+    <h3>Segmentasi Citra</h3>
+
+    <canvas id="gambar" width="300" height="300"></canvas><br>
+    <input type="file" id="file1" accept=".jpg,.jpeg,.png,.bmp"><br>
+    <div id="resolution"></div>
+
+    <h4>Global Thresholding</h4>
+    Manual Threshold: <input type="number" id="manualT" value="128" min="0" max="255">
+    <button id="manualBtn" disabled onclick="applyManualThreshold()">Manual</button>
+    <button id="histBtn" disabled onclick="applyHistogramThreshold()">Histogram Analysis</button>
+    <button id="otsuBtn" disabled onclick="applyOtsu()">Otsu</button>
+
+    <h4>Local Thresholding</h4>
+    <button id="adaptiveBtn" disabled onclick="applyAdaptiveMean()">Adaptive Mean</button>
+    <button id="regionBtn" disabled onclick="applyRegionGrowing()">Region Growing</button>
+
+    <div id="channels" class="channel-container"></div>
+
+<script>
+let regionSeedX = 0, regionSeedY = 0;
+
+// pilih seed dengan klik pada canvas
+document.addEventListener("DOMContentLoaded", () => {
+    const canvas = document.getElementById("gambar");
+    canvas.addEventListener("click", e => {
+        const rect = canvas.getBoundingClientRect();
+        regionSeedX = Math.floor(e.clientX - rect.left);
+        regionSeedY = Math.floor(e.clientY - rect.top);
+        alert(`Seed dipilih pada: (${regionSeedX}, ${regionSeedY})`);
+    });
+});
+let width = 0, height = 0;
+let originalImageData = null;
+
+function loadImage(fileInput, canvasId) {
+    const file = fileInput.files[0];
+    if (!file) return;
+    const canvas = document.getElementById(canvasId);
+    const ctx = canvas.getContext("2d");
+    const img = new Image();
+
+    img.onload = function () {
+        canvas.width = img.width;
+        canvas.height = img.height;
+        width = img.width;
+        height = img.height;
+        ctx.drawImage(img, 0, 0);
+        originalImageData = ctx.getImageData(0,0,width,height);
+
+        enableButtons();
+        document.getElementById("resolution").textContent = `Resolution: ${width} x ${height}`;
+    };
+
+    img.src = URL.createObjectURL(file);
+}
+
+document.getElementById("file1").addEventListener("change", function(){ loadImage(this, "gambar"); });
+
+function enableButtons() {
+    ["manualBtn","histBtn","otsuBtn","adaptiveBtn","regionBtn"].forEach(id => {
+        document.getElementById(id).disabled = false;
+    });
+}
+
+function clearChannels() {
+    document.getElementById("channels").innerHTML = "";
+}
+
+function showResult(label, imgData) {
+    const container = document.getElementById("channels");
+    const block = document.createElement("div");
+    block.className = "channel-block";
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    ctx.putImageData(imgData, 0, 0);
+    const caption = document.createElement("p");
+    caption.textContent = label;
+    block.appendChild(canvas);
+    block.appendChild(caption);
+    container.appendChild(block);
+}
+
+function toGrayscale(data) {
+    const gray = new Uint8ClampedArray(width * height);
+    for (let i = 0; i < data.length; i += 4) {
+        gray[i/4] = 0.299*data[i] + 0.587*data[i+1] + 0.114*data[i+2];
+    }
+    return gray;
+}
+
+function applyThreshold(gray, T) {
+    const out = new ImageData(width, height);
+    for (let i = 0; i < gray.length; i++) {
+        const v = gray[i] < T ? 0 : 255;
+        out.data[i*4] = out.data[i*4+1] = out.data[i*4+2] = v;
+        out.data[i*4+3] = 255;
+    }
+    return out;
+}
+
+function applyManualThreshold() {
+    clearChannels();
+    const T = parseInt(document.getElementById("manualT").value);
+    const gray = toGrayscale(originalImageData.data);
+    showResult(`Manual T = ${T}`, applyThreshold(gray, T));
+}
+
+function applyHistogramThreshold() {
+    clearChannels();
+    const gray = toGrayscale(originalImageData.data);
+    let hist = Array(256).fill(0);
+    gray.forEach(v => hist[v]++);
+
+    let maxIdx = hist.indexOf(Math.max(...hist));
+    showResult(`Histogram Peak T = ${maxIdx}`, applyThreshold(gray, maxIdx));
+}
+
+function applyOtsu() {
+    clearChannels();
+    const gray = toGrayscale(originalImageData.data);
+    let hist = Array(256).fill(0);
+    gray.forEach(v => hist[v]++);
+    let total = gray.length;
+    let sum = 0;
+    for (let i=0;i<256;i++) sum += i * hist[i];
+
+    let sumB = 0, wB = 0, wF = 0;
+    let maxVar = 0, threshold = 0;
+
+    for (let t=0;t<256;t++){
+        wB += hist[t];
+        if (wB===0) continue;
+        wF = total - wB;
+        if (wF===0) break;
+        sumB += t * hist[t];
+        let mB = sumB / wB;
+        let mF = (sum - sumB) / wF;
+        let between = wB * wF * (mB - mF)**2;
+        if (between > maxVar){ maxVar = between; threshold = t; }
+    }
+
+    showResult(`Otsu T = ${threshold}`, applyThreshold(gray, threshold));
+}
+
+function applyAdaptiveMean() {
+    clearChannels();
+    const gray = toGrayscale(originalImageData.data);
+    const out = new ImageData(width, height);
+    const k = 7;
+    const r = Math.floor(k/2);
+
+    for (let y=0; y<height; y++){
+        for (let x=0; x<width; x++){
+            let sum=0, count=0;
+            for (let dy=-r; dy<=r; dy++){
+                for (let dx=-r; dx<=r; dx++){
+                    const xx=x+dx, yy=y+dy;
+                    if(xx>=0&&xx<width&&yy>=0&&yy<height){
+                        sum += gray[yy*width + xx];
+                        count++;
+                    }
+                }
+            }
+            const T = sum/count - 5;
+            const v = gray[y*width+x] < T ? 0 : 255;
+            const i=(y*width+x)*4;
+            out.data[i]=out.data[i+1]=out.data[i+2]=v;
+            out.data[i+3]=255;
+        }
+    }
+
+    showResult("Adaptive Mean", out);
+}
+
+function applyRegionGrowing() {
+    clearChannels();
+    const gray = toGrayscale(originalImageData.data);
+    const out = new Uint8ClampedArray(width*height).fill(0);
+
+    // gunakan seed dari klik user
+    const seed = regionSeedY * width + regionSeedX;((height/2))*width + Math.floor(width/2);
+    const threshold = 15;
+
+    let stack=[seed];
+    out[seed] = 255;
+
+    while(stack.length){
+        const p = stack.pop();
+        const px = p % width;
+        const py = Math.floor(p / width);
+        const neighbors = [ [1,0],[-1,0],[0,1],[0,-1] ];
+
+        for(let [dx,dy] of neighbors){
+            const x=px+dx, y=py+dy;
+            if(x>=0&&x<width&&y>=0&&y<height){
+                const idx=y*width+x;
+                if(out[idx]===0 && Math.abs(gray[idx]-gray[p]) < threshold){
+                    out[idx]=255;
+                    stack.push(idx);
+                }
+            }
+        }
+    }
+
+    const img = new ImageData(width,height);
+    for(let i=0;i<out.length;i++){
+        img.data[i*4]=img.data[i*4+1]=img.data[i*4+2]=out[i];
+        img.data[i*4+3]=255;
+    }
+    showResult("Region Growing", img);
+}
+</script>
+</body>
+</html>
